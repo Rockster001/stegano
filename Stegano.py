@@ -279,6 +279,12 @@ class SteganographyApp(QMainWindow):
         self.active_viewer = None
         self._saved_passwords = self._load_saved_passwords()
         self._decoded_layer2_message = ""
+        self._decoded_layer1_is_encrypted = False
+        self._decoded_layer2_is_encrypted = False
+        self._decoded_layer1_password = None
+        self._concealed_layers = set()
+        self._layer2_decode_passwords = None
+        self._edit_authorized_layers = set()
         self._loaded_image_is_encrypted = False
         self._tooltip_map = {}
         self.help_mode_active = False
@@ -553,6 +559,12 @@ class SteganographyApp(QMainWindow):
         self.current_image_path = self._clean_cover_path
         self._pending_clean_cover_tempdir = None
         self._pending_clean_cover_path = None
+        self._decoded_layer1_is_encrypted = False
+        self._decoded_layer2_is_encrypted = False
+        self._decoded_layer1_password = None
+        self._concealed_layers.clear()
+        self._layer2_decode_passwords = None
+        self._edit_authorized_layers.clear()
         if previous_tempdir is not self._clean_cover_tempdir:
             self._cleanup_tempdir(previous_tempdir)
 
@@ -1266,6 +1278,7 @@ class SteganographyApp(QMainWindow):
         self.password_strength_indicator.update_strength(password_field.text())
 
     def _on_password_changed(self, _text):
+        self._handle_password_changed(1)
         self._update_password_strength_for_active_field()
         self._update_counter()
 
@@ -1298,6 +1311,12 @@ class SteganographyApp(QMainWindow):
         self._decoded_layer1_message = ""
         self._decoded_layer2_message = ""
         self._decoded_layer2_blob = None
+        self._decoded_layer1_is_encrypted = False
+        self._decoded_layer2_is_encrypted = False
+        self._decoded_layer1_password = None
+        self._concealed_layers.clear()
+        self._layer2_decode_passwords = None
+        self._edit_authorized_layers.clear()
         self._currently_shown_layer = 0
         self._clear_pass_field_highlight()
         self._update_password_strength_for_active_field()
@@ -1315,22 +1334,137 @@ class SteganographyApp(QMainWindow):
         self._currently_shown_layer = target
         if self.text_area.isReadOnly():
             shown = self._decoded_layer1_message if target == 1 else self._decoded_layer2_message
-            if shown:
-                self.original_message = shown
-            self.text_area.setHtml(convert_links_to_html(shown))
+            if not shown:
+                self.text_area.clear()
+            elif (
+                target in self._concealed_layers
+                or not self._layer_password_is_current(target)
+            ):
+                self._concealed_layers.add(target)
+                self.text_area.clear()
+                if target == 1:
+                    self.original_message = ""
+                    self.watermark.setText("PASSWORD REQUIRED")
+                    self._update_watermark()
+                    self.edit_btn.hide()
+                    self.copy_btn.hide()
+                else:
+                    self.original_message = self._decoded_layer1_message
+                    self.watermark.setText("PASSWORD REQUIRED")
+                    self._update_watermark()
+                    self.edit_btn.hide()
+                    self.copy_btn.hide()
+            else:
+                if shown:
+                    self.original_message = shown
+                self.text_area.setHtml(convert_links_to_html(shown))
+                self.watermark.setText("DECODED")
+                self._update_watermark()
+                self.edit_btn.show()
+                self.copy_btn.show()
         else:
-            if target == 1:
-                if not self._message1_buffer and self._decoded_layer1_message:
-                    self._message1_buffer = self._decoded_layer1_message
-            elif not self._message2_buffer and self._decoded_layer2_message:
-                self._message2_buffer = self._decoded_layer2_message
-            self.text_area.setPlainText(self._message1_buffer if target == 1 else self._message2_buffer)
+            if target not in self._edit_authorized_layers:
+                self.text_area.clear()
+            else:
+                if target == 1:
+                    if not self._message1_buffer and self._decoded_layer1_message:
+                        self._message1_buffer = self._decoded_layer1_message
+                elif not self._message2_buffer and self._decoded_layer2_message:
+                    self._message2_buffer = self._decoded_layer2_message
+                self.text_area.setPlainText(
+                    self._message1_buffer if target == 1 else self._message2_buffer
+                )
         self._update_pass_field_highlight()
         self._update_counter()
 
     def _on_pass2_changed(self, _text):
+        self._handle_password_changed(2)
         self._update_password_strength_for_active_field()
         self._update_counter()
+
+    def _layer_password_is_current(self, layer):
+        if layer == 1:
+            if not self._decoded_layer1_message:
+                return False
+            return (
+                not self._decoded_layer1_is_encrypted
+                or self.pwd_input.text() == self._decoded_layer1_password
+            )
+        if not self._decoded_layer2_message:
+            return False
+        if not self._decoded_layer2_is_encrypted:
+            return True
+        return self._layer2_decode_passwords == (
+            self.pwd_input.text(),
+            self.pwd_input2.text(),
+        )
+
+    def _handle_password_changed(self, _layer):
+        if not self.text_area.isReadOnly():
+            return
+
+        if (
+            self._decoded_layer1_is_encrypted
+            and self._decoded_layer1_message
+            and self.pwd_input.text() != self._decoded_layer1_password
+            and 1 not in self._concealed_layers
+        ):
+            self._concealed_layers.add(1)
+            if self._decoded_layer2_message:
+                self._concealed_layers.add(2)
+            self._currently_shown_layer = 0
+            self.original_message = ""
+            self.text_area.clear()
+            self.watermark.setText("PASSWORD REQUIRED")
+            self._update_watermark()
+            self.edit_btn.hide()
+            self.copy_btn.hide()
+            self.save_btn.hide()
+            self.cancel_btn.hide()
+            self._status(
+                "Message hidden. Re-enter Pass 1 and decode it; then choose Edit to change the password.",
+                "warning",
+            )
+        elif (
+            2 not in self._concealed_layers
+            and self._decoded_layer2_is_encrypted
+            and self._decoded_layer2_message
+            and self._layer2_decode_passwords
+            != (self.pwd_input.text(), self.pwd_input2.text())
+        ):
+            self._concealed_layers.add(2)
+            if self._currently_shown_layer == 2:
+                if (
+                    self._decoded_layer1_message
+                    and 1 not in self._concealed_layers
+                    and self._layer_password_is_current(1)
+                ):
+                    self._currently_shown_layer = 1
+                    self.original_message = (
+                        self._decoded_layer1_message
+                        if 1 not in self._concealed_layers
+                        and self._layer_password_is_current(1)
+                        else ""
+                    )
+                    self.text_area.setHtml(
+                        convert_links_to_html(self._decoded_layer1_message)
+                    )
+                    self.watermark.setText("DECODED")
+                    self._update_watermark()
+                    self.edit_btn.show()
+                    self.copy_btn.show()
+                else:
+                    self._currently_shown_layer = 0
+                    self.original_message = ""
+                    self.text_area.clear()
+                    self.watermark.setText("PASSWORD REQUIRED")
+                    self._update_watermark()
+                    self.edit_btn.hide()
+                    self.copy_btn.hide()
+            self._status(
+                "Message 2 hidden. Choose Edit to change its password.",
+                "warning",
+            )
 
     def _on_pass2_enter(self):
         if self.worker_running:
@@ -1383,8 +1517,28 @@ class SteganographyApp(QMainWindow):
             self._decoded_layer1_message = layer1_msg
             if layer == 2:
                 self._decoded_layer2_message = msg
-            else:
+                self._decoded_layer2_is_encrypted = bool(is_encrypted)
+                self._decoded_layer1_is_encrypted = bool(
+                    self._loaded_image_is_encrypted
+                )
+                self._decoded_layer1_password = (
+                    pass1 if self._decoded_layer1_is_encrypted else None
+                )
+                self._layer2_decode_passwords = (pass1, pass2)
+                self._concealed_layers.discard(2)
+            elif fmt != "dual":
                 self._decoded_layer2_message = ""
+                self._decoded_layer2_is_encrypted = False
+                self._layer2_decode_passwords = None
+            if layer == 1:
+                self._decoded_layer1_is_encrypted = bool(is_encrypted)
+                self._decoded_layer1_password = (
+                    pass1 if self._decoded_layer1_is_encrypted else None
+                )
+                self._concealed_layers.discard(1)
+            else:
+                self._concealed_layers.discard(1)
+            self._edit_authorized_layers.clear()
             self._currently_shown_layer = layer
             shown = msg
             self.watermark.setText("DECODED")
@@ -1407,13 +1561,18 @@ class SteganographyApp(QMainWindow):
             self._update_pass_field_highlight()
         else:
             if not self.original_message:
-                self.original_message = ""
-                self._decoded_layer1_message = ""
-                self._decoded_layer2_message = ""
-                self._currently_shown_layer = 0
                 self.text_area.clear()
                 if not getattr(self, '_loaded_image_has_message', True):
                     self.original_message = ""
+                    self._decoded_layer1_message = ""
+                    self._decoded_layer2_message = ""
+                    self._decoded_layer1_is_encrypted = False
+                    self._decoded_layer2_is_encrypted = False
+                    self._decoded_layer1_password = None
+                    self._concealed_layers.clear()
+                    self._layer2_decode_passwords = None
+                    self._edit_authorized_layers.clear()
+                    self._currently_shown_layer = 0
                     self.watermark.setText("ENCODE")
                     self._update_watermark()
                     self.text_area.setReadOnly(False)
@@ -1429,6 +1588,8 @@ class SteganographyApp(QMainWindow):
                     self._update_watermark()
                     self.edit_btn.hide()
                     self.copy_btn.hide()
+                    self.save_btn.hide()
+                    self.cancel_btn.hide()
                     self._status("Incorrect password or no message found.", "error")
             else:
                 self._status("Incorrect password or no message found.", "error")
@@ -1451,8 +1612,6 @@ class SteganographyApp(QMainWindow):
                     if not self.text_area.isReadOnly():
                         self._layer2_active = True
                     self._switch_to_layer(2)
-                    if self.text_area.isReadOnly() and self._decoded_layer2_message:
-                        self.text_area.setHtml(convert_links_to_html(self._decoded_layer2_message))
                     if not self.text_area.isReadOnly():
                         self._update_pass_field_highlight()
             elif event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
@@ -1497,6 +1656,12 @@ class SteganographyApp(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _enter_edit_mode(self, click_pos=None):
+        self._edit_authorized_layers = {
+            layer
+            for layer in (1, 2)
+            if layer not in self._concealed_layers
+            and self._layer_password_is_current(layer)
+        }
         self.audio.play_sfx('click')
         self.text_area.setReadOnly(False)
         self.watermark.setText("ENCODE")
@@ -1559,9 +1724,25 @@ class SteganographyApp(QMainWindow):
 
     def _cancel_edit(self):
         self.audio.play_sfx('click')
-        if self.original_message:
-            self.text_area.setHtml(convert_links_to_html(self.original_message))
-            self.text_area.setReadOnly(True)
+        self.text_area.setReadOnly(True)
+        self._handle_password_changed(self._currently_shown_layer)
+        self._edit_authorized_layers.clear()
+        target = self._currently_shown_layer or 1
+        if target in self._concealed_layers and target == 2:
+            target = 1
+            self._currently_shown_layer = target
+        shown = (
+            self._decoded_layer1_message
+            if target == 1
+            else self._decoded_layer2_message
+        )
+        if (
+            shown
+            and target not in self._concealed_layers
+            and self._layer_password_is_current(target)
+        ):
+            self.original_message = shown
+            self.text_area.setHtml(convert_links_to_html(shown))
             self.watermark.setText("DECODED")
             self._update_watermark()
             self.edit_btn.show()
@@ -1569,13 +1750,28 @@ class SteganographyApp(QMainWindow):
             self.save_btn.hide()
             self._message1_buffer = self._decoded_layer1_message or ""
             self._message2_buffer = self._decoded_layer2_message or ""
-        else:
+        elif (
+            not self._concealed_layers
+            and not self._decoded_layer1_message
+            and not self._decoded_layer2_message
+        ):
+            self.original_message = ""
             self.text_area.clear()
             self.text_area.setReadOnly(False)
             self.watermark.setText("ENCODE")
             self._update_watermark()
             self.save_btn.show()
             self.text_area.setFocus()
+        else:
+            self.original_message = ""
+            self.text_area.clear()
+            self.text_area.setReadOnly(True)
+            self.watermark.setText("PASSWORD REQUIRED")
+            self._update_watermark()
+            self.edit_btn.hide()
+            self.copy_btn.hide()
+            self.save_btn.hide()
+            self.cancel_btn.hide()
         self.cancel_btn.hide()
 
     def _zoom_text(self, d):
@@ -1658,6 +1854,12 @@ class SteganographyApp(QMainWindow):
     def _on_image_loaded(self, result):
         p = self._pending_load_path
         self._set_worker(False)
+        self._decoded_layer1_is_encrypted = False
+        self._decoded_layer2_is_encrypted = False
+        self._decoded_layer1_password = None
+        self._concealed_layers.clear()
+        self._layer2_decode_passwords = None
+        self._edit_authorized_layers.clear()
         try:
             self.current_image_path = p
             self.available_capacity_bits = result['capacity_bits']
@@ -1770,17 +1972,23 @@ class SteganographyApp(QMainWindow):
             self.capacity_percent_label.setText("0%")
 
     def _status(self, m, t="info"):
-        colors = {'error': '#FF4444', 'success': '#44FF44', 'info': '#FFFFFF'}
+        colors = {
+            'error': '#FF4444',
+            'success': '#44FF44',
+            'info': '#FFFFFF',
+            'warning': '#FFC857',
+        }
         color = colors.get(t, '#FFFFFF')
         self.st_lbl.setText(m)
         for attr in ('_status_pulse_timer', '_status_revert_timer'):
             timer = getattr(self, attr, None)
             if timer is not None:
                 timer.stop()
-        if t != 'error':
+        if t not in ('error', 'warning'):
             self.st_lbl.setStyleSheet(f"color: {color}; font-size: 13px;")
             return
-        self.audio.play_sfx('error')
+        if t == 'error':
+            self.audio.play_sfx('error')
         self._status_pulse_count = 0
         self._status_pulse_timer = QTimer(self)
         self._status_pulse_timer.setInterval(120)
@@ -1789,12 +1997,15 @@ class SteganographyApp(QMainWindow):
             self._status_pulse_count += 1
             if self._status_pulse_count > 12:
                 self._status_pulse_timer.stop()
-                self.st_lbl.setStyleSheet("color: #FF4444; font-size: 13px;")
+                self.st_lbl.setStyleSheet(f"color: {color}; font-size: 13px;")
                 return
             if self._status_pulse_count % 2 == 1:
                 self.st_lbl.setStyleSheet("color: #FFFFFF; font-size: 13px; font-weight: bold;")
             else:
-                self.st_lbl.setStyleSheet("color: #992222; font-size: 13px;")
+                pulse_color = '#992222' if t == 'error' else '#8A641E'
+                self.st_lbl.setStyleSheet(
+                    f"color: {pulse_color}; font-size: 13px;"
+                )
 
         self._status_pulse_timer.timeout.connect(_pulse)
         self._status_pulse_timer.start()
@@ -1913,9 +2124,24 @@ class SteganographyApp(QMainWindow):
         self._decoded_layer1_message = msg
         self._message1_buffer = msg
         self._message2_buffer = msg2 or (getattr(self, "_decoded_layer2_message", "") or "")
+        self._decoded_layer1_is_encrypted = bool(self.pwd_input.text())
+        self._decoded_layer1_password = (
+            self.pwd_input.text() if self._decoded_layer1_is_encrypted else None
+        )
+        self._loaded_image_is_encrypted = self._decoded_layer1_is_encrypted
         if (msg2 or "").strip():
             self._loaded_image_format = "dual"
             self._decoded_layer2_message = msg2
+            self._decoded_layer2_is_encrypted = bool(
+                self.pwd_input2.text() or self.pwd_input.text()
+            )
+            self._layer2_decode_passwords = (
+                self.pwd_input.text(),
+                self.pwd_input2.text(),
+            )
+            self._concealed_layers.discard(2)
+        self._concealed_layers.discard(self._currently_shown_layer)
+        self._edit_authorized_layers.clear()
         if (msg2 or "").strip() and self._editing_layer == 2:
             self._currently_shown_layer = 2
             self.original_message = msg2

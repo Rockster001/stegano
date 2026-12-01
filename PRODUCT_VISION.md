@@ -45,9 +45,13 @@ already is.
   must not select or use a password, or activate an underlying control.
 - The message area makes it clear whether the user is viewing, composing, or
   editing, and what Save or Cancel will do.
-- Password and layer actions preserve the user's message and make the result
-  clear. In particular, verify the documented password-replacement workflow
-  before changing it; agree on the intended behavior first.
+- Changing or clearing a password after its encrypted layer has been revealed
+  conceals the decoded text but retains it internally. Changing Pass 1 restores
+  the password requirement for its dependent layers; changing Pass 2 only
+  conceals Message 2 after it has been revealed, returning to the prior layer
+  view without hinting at Message 2 beforehand. In Edit mode, layers
+  authenticated before editing remain visible while password fields are
+  changed; Cancel reapplies the visibility rules.
 - Security and format limitations are explained accurately and plainly.
 - The interface remains useful without requiring frequent use or memorization
   of hidden rules.
@@ -97,6 +101,11 @@ implemented.
    currently apply to message-text editing only. Decide whether that scope is
    appropriate and make their purpose clear as part of the UI review; do not
    assume they should undo broader application actions.
+8. Investigate the intermittent password-visibility problem reported during
+   manual validation. The Pass 1, Pass 2, Edit, and Cancel checks were reported
+   as behaving as expected, but the intermittent symptom and reproduction steps
+   remain unspecified. Keep this unresolved until a reproducible case is
+   recorded; do not guess at a cause.
 
 ## Exploratory idea
 
