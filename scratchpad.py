@@ -5,8 +5,9 @@ import shutil
 import tempfile
 
 from PIL import Image
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QEvent, QRegularExpression, Qt
 from PyQt5.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -14,6 +15,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from stegano_config import DELIMITER, STEALTH_HEADER
@@ -24,6 +26,7 @@ _BACKGROUND_FILENAME = "wallpaper.png"
 _SCRATCHPAD_FILENAME = "cache.txt"
 _KEY_PREFIX = "STEGANO_SCRATCHPAD_V1:"
 _KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_GRAPHEME_PATTERN = QRegularExpression(r"\X")
 
 
 class ScratchpadStorageError(Exception):
@@ -200,6 +203,8 @@ class ScratchpadWindow(QDialog):
     def __init__(self, store, text="", storage_error=None, parent=None):
         super().__init__(parent, Qt.Window)
         self.store = store
+        self._application = QApplication.instance()
+        self._click_away_filter_installed = False
         self.setWindowTitle("Scratchpad")
         self.setModal(False)
         self.resize(720, 480)
@@ -212,7 +217,12 @@ class ScratchpadWindow(QDialog):
             "border: 1px solid #555; border-radius: 4px; padding: 8px; "
             "font-family: 'Segoe UI', sans-serif; font-size: 14px; }"
         )
+        self.editor.textChanged.connect(self._update_counts)
         layout.addWidget(self.editor)
+
+        self.count_label = QLabel()
+        self.count_label.setStyleSheet("color: #bdbdbd;")
+        layout.addWidget(self.count_label)
 
         self.status_label = QLabel()
         self.status_label.setStyleSheet("color: #bdbdbd;")
@@ -231,7 +241,53 @@ class ScratchpadWindow(QDialog):
         self.clear_button.clicked.connect(self._clear)
         self.restore_button.clicked.connect(self._restore)
         self.save_button.clicked.connect(self._save)
+        self._update_counts()
         self._set_status(storage_error, error=bool(storage_error))
+
+    def _update_counts(self):
+        text = self.editor.toPlainText()
+        matches = _GRAPHEME_PATTERN.globalMatch(text)
+        character_count = 0
+        while matches.hasNext():
+            matches.next()
+            character_count += 1
+        word_count = len(text.split())
+        self.count_label.setText(
+            "Characters (including spaces): %d | Words: %d"
+            % (character_count, word_count)
+        )
+
+    def _install_click_away_filter(self):
+        if self._application and not self._click_away_filter_installed:
+            self._application.installEventFilter(self)
+            self._click_away_filter_installed = True
+
+    def _remove_click_away_filter(self):
+        if self._application and self._click_away_filter_installed:
+            self._application.removeEventFilter(self)
+            self._click_away_filter_installed = False
+
+    def showEvent(self, event):
+        self._install_click_away_filter()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._remove_click_away_filter()
+        super().hideEvent(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget):
+            widget = obj
+            while widget is not None:
+                if widget is self:
+                    break
+                widget = widget.parentWidget()
+            else:
+                self.close()
+                return True
+        elif obj is self._application and event.type() == QEvent.ApplicationDeactivate:
+            self.close()
+        return super().eventFilter(obj, event)
 
     def _set_status(self, text, error=False):
         self.status_label.setText(text or "")

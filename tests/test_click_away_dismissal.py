@@ -8,6 +8,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QPushButton, QWidget
 
 from password_utils import SavedPasswordsDialog
+from scratchpad import ScratchpadWindow
 from ui_components import ZoomImageViewer
 
 
@@ -69,4 +70,32 @@ def test_saved_password_dialog_closes_without_using_selection_on_outside_click()
     assert dialog.selected_password is None
     assert clicked == []
     assert fallback_closed == []
+    parent.close()
+
+
+def test_scratchpad_closes_without_consuming_text_or_outside_click():
+    app = _app()
+    parent = QWidget()
+    parent.resize(400, 300)
+    parent.show()
+    outside_button = QPushButton("Outside", parent)
+    outside_button.setGeometry(10, 10, 100, 30)
+    outside_button.show()
+    clicked = []
+    outside_button.clicked.connect(lambda: clicked.append(True))
+    scratchpad = ScratchpadWindow(None, "text stays in the pad", parent=parent)
+    scratchpad.show()
+    app.processEvents()
+
+    QTest.mouseClick(outside_button, Qt.LeftButton)
+
+    assert not scratchpad.isVisible()
+    assert clicked == []
+    assert scratchpad.editor.toPlainText() == "text stays in the pad"
+
+    scratchpad.show()
+    app.processEvents()
+    assert scratchpad.isVisible()
+    assert scratchpad.editor.toPlainText() == "text stays in the pad"
+    scratchpad.close()
     parent.close()

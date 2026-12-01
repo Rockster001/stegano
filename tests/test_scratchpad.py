@@ -119,6 +119,25 @@ def test_saving_empty_pad_does_not_remove_restore_snapshot(tmp_path):
     app.processEvents()
 
 
+def test_character_and_word_counts_update_for_pasted_unicode_text():
+    app = _app()
+    window = ScratchpadWindow(None)
+
+    window.editor.insertPlainText("e\u0301 👩🏽‍💻\n")
+
+    assert window.count_label.text() == (
+        "Characters (including spaces): 4 | Words: 2"
+    )
+
+    window._clear()
+
+    assert window.count_label.text() == (
+        "Characters (including spaces): 0 | Words: 0"
+    )
+    window.close()
+    app.processEvents()
+
+
 def test_close_persistence_saves_nonempty_and_deletes_empty(tmp_path):
     store = _store(tmp_path)
     app_window = SteganographyApp.__new__(SteganographyApp)
