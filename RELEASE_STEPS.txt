@@ -1,6 +1,10 @@
 STEGANO V1 RELEASE - WHAT TO DO, IN ORDER
 =========================================
 
+STATUS: V1 is deferred/TBA. The Stegano.exe generation so far was a test run,
+not a release build. Treat the steps below as a future checklist, not current
+release work.
+
 About 15 minutes of your time, plus one 3-5 minute unattended build.
 Read this file first. You do NOT need to copy RELEASE_STEPS.txt itself
 into the project folder - it is just these instructions.

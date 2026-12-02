@@ -16,6 +16,20 @@ The goal is not to add features for their own sake or replace the existing
 interface. Refine the app into a coherent, trustworthy version of what it
 already is.
 
+## Current status
+
+- V1 release is deferred/TBA. The `Stegano.exe` generation so far was a test
+  run, not a release build.
+- Password-visibility behavior is implemented: decoded messages are concealed
+  when their required password no longer matches, while cached content remains
+  available for the authorized Edit workflow. The focused automated suite
+  passed (44 tests), and the main Pass 1, Pass 2, Edit, and Cancel flows were
+  manually checked.
+- The reported intermittent password-visibility issue is still unresolved
+  because its symptom and reproduction steps were not provided; see worklist
+  item 8.
+- EXIF remains read-only. No EXIF editor or removal feature is approved.
+
 ## Decisions to preserve
 
 - The main application stays full-screen and fixed-size. This was chosen to
