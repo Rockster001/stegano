@@ -53,29 +53,73 @@ class ImageLoadWorker(QThread):
     def run(self):
         try:
             from PIL import Image
-            from stegano_core import detect_message_format, decode_image, decode_dual_image, check_image_for_message
-            img = Image.open(self.path).convert("RGB")
-            capacity_bits = img.size[0] * img.size[1] * 3
+            from stegano_core import (
+                check_image_for_message,
+                decode_dual_image,
+                decode_image,
+                detect_message_format,
+                extract_dual_layer2_blob,
+            )
+            with Image.open(self.path) as source_image:
+                capacity_bits = source_image.width * source_image.height * 3
+                has_alpha = (
+                    "A" in source_image.getbands()
+                    or "transparency" in source_image.info
+                )
             fmt = detect_message_format(self.path, self.delimiter)
             has_message = fmt in ('single', 'dual')
             is_encrypted = False
             message = ""
+            layer = 0
+            layer1_message = ""
+            layer2_message = ""
+            layer1_is_encrypted = False
+            layer2_is_encrypted = False
+            layer2_blob = None
             if fmt == 'dual':
-                msg, layer, was_encrypted, layer1_msg = decode_dual_image(self.path, self.delimiter, "", "")
+                layer2_blob = extract_dual_layer2_blob(
+                    self.path,
+                    self.delimiter,
+                )
+                msg, layer, was_encrypted, layer1_msg = decode_dual_image(
+                    self.path,
+                    self.delimiter,
+                    "",
+                    "",
+                )
                 if layer > 0:
                     message = msg
                     is_encrypted = was_encrypted
+                    layer1_message = layer1_msg
+                    if layer == 1:
+                        layer1_message = msg
+                        layer1_is_encrypted = was_encrypted
+                    elif layer == 2:
+                        layer2_message = msg
+                        layer2_is_encrypted = was_encrypted
                 else:
                     is_encrypted = True
             elif fmt == 'single':
                 has_message, is_encrypted = check_image_for_message(self.path, self.delimiter)
                 if has_message and not is_encrypted:
                     message, _ = decode_image(self.path, self.delimiter, "")
+                    layer = 1 if message else 0
+                    layer1_message = message
+                elif has_message:
+                    layer1_is_encrypted = True
             self.loaded.emit({
                 'capacity_bits': capacity_bits,
+                'has_alpha': has_alpha,
                 'has_message': has_message,
                 'is_encrypted': is_encrypted,
                 'message': message,
+                'format': fmt,
+                'layer': layer,
+                'layer1_message': layer1_message,
+                'layer2_message': layer2_message,
+                'layer1_is_encrypted': layer1_is_encrypted,
+                'layer2_is_encrypted': layer2_is_encrypted,
+                'layer2_blob': layer2_blob,
             })
         except Exception as e:
             logger.exception("Image load/scan failed")

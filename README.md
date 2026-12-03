@@ -44,6 +44,16 @@ Stegano runs on Windows 10 and 11 (64-bit).
 1. Open the picture that carries a message.
 2. Type the password and press **Enter**. The hidden message appears.
 
+To change a password on an encoded image, decode it with the current password,
+choose **Edit**, enter the replacement password, then choose **Save**. Cancel
+restores the original password fields and decoded view; a failed save does not
+apply the replacement.
+
+On first use, **Select Image** opens `Documents\Stegano\Images` and a normal
+**Save** opens `Documents\Stegano\Output`. Load/Replace and Save remember their
+folders independently. **Clear for Reuse** continues to open Save in the source
+image's folder.
+
 **Reusing a previously used image**
 
 1. Open the image with **Select Image**.
@@ -60,6 +70,11 @@ old pixel bits cannot be recovered, this does not restore the exact virgin
 image or guarantee undetectability; the RGB channel values may each change by
 at most one.
 
+Encoded images are always saved to a different file; Stegano blocks selecting
+the source image as the output. For images with transparency, save as PNG or
+TIFF. BMP drops transparency, and WebP may alter the pixel bits used for the
+hidden message, so both formats are unavailable for transparent images.
+
 **Two layers, one picture**
 
 - **Pass 1** reveals the first (outer) message.
@@ -73,12 +88,13 @@ at most one.
 
 **Saved passwords**
 
-Every password that decodes successfully is remembered (up to 10, newest
-first) for convenience. On Windows, the list is protected with the current
-user's Windows Data Protection API (DPAPI) credentials and is never written
-into images. Existing saved passwords are migrated automatically. DPAPI
-does not protect against someone who can use your logged-in Windows account
-or run software as you. Do not save passwords that require stronger
+Passwords used to successfully decode a message or save an encoded image are
+remembered (up to 10, newest first) for convenience. A cancelled or failed
+encode does not add its passwords. On Windows, the list is protected with the
+current user's Windows Data Protection API (DPAPI) credentials and is never
+written into images. Existing saved passwords are migrated automatically.
+DPAPI does not protect against someone who can use your logged-in Windows
+account or run software as you. Do not save passwords that require stronger
 protection. Double-click either Pass field to open the saved-passwords list.
 
 ## How it works and security limitations

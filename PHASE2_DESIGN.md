@@ -3,8 +3,9 @@
 # This document states WHAT must be achieved and WHY — not how the current code
 # is structured. The codebase may have evolved since these decisions were made;
 # locate the relevant mechanisms by behaviour, not by the names in this document.
-# All items are DECIDED, not proposals. Part 5 lists decisions that must not be
-# quietly reversed.
+# Ratified decisions are not proposals; sections explicitly marked deferred
+# are future considerations. Part 5 lists decisions that must not be quietly
+# reversed.
 
 ## PART 1 — RECENTLY COMPLETED WORK (for orientation; verify against current code)
 
@@ -27,15 +28,15 @@
 1.4 Consequence: any line-number references in older notes are unreliable.
     Locate code by function and behaviour.
 
-## PART 2 — SETTINGS DIALOG (new feature)
+## PART 2 — FUTURE SETTINGS EXPANSION
 
-2.1 Add a Settings dialog, styled consistently with the application's
-    existing appearance. Reachable from the main window (propose placement
-    to the user after inspecting the current layout — do not assume a spot).
-    Persisted using the application's existing settings storage. All changes
-    take effect immediately; the program must never require a restart.
+The initial audio Settings dialog is implemented as described in
+`PRODUCT_VISION.md`. The settings below were part of an earlier broader
+proposal; they are deferred and must be re-prioritized before implementation.
+The implemented audio dialog previews changes immediately, persists them with
+Save, and restores the opening values with Cancel.
 
-2.2 The four settings, with ratified behaviour:
+2.1 The four previously proposed settings:
 
     S1 "Warn when decoding a legacy message" — DEFAULT ON.
         When a hidden message is successfully decoded using the older,
@@ -60,7 +61,8 @@
 
     S4 "Error flash" — DEFAULT ON. Enables/disables the visual pulse.
 
-2.3 Alert escalation (the combined behaviour of S3 and S4):
+2.2 Alert escalation (the combined behaviour of S3 and S4), if those options
+    are prioritized:
     - Both ON: pulse + sound (current behaviour).
     - Either OFF: the remaining alert carries the message alone.
     - BOTH OFF — the "Highlight Bar": error text is displayed STATICALLY and
@@ -143,10 +145,10 @@
 
 - User-selectable cipher profiles / decoy encoding (future phase; needs a
   file-format mechanism for tagging which cipher was used).
-- Password replacement: currently, entering a new password after a successful
-  decode triggers a fresh decode attempt with the new password, which fails
-  by design and destroys the decoded message. The desired future behaviour is
-  "apply the new password on save without attempting to decode."
+- Password replacement is now an Edit-mode workflow: change the password after
+  choosing Edit, then Save to apply it only after encoding succeeds. Cancel
+  restores the password fields and decoded view. Changing passwords while
+  viewing still follows the existing decode/concealment behavior.
 - The layer-switching behaviour triggered by focusing the second password
   field can silently change which message slot the user is editing — a known
   usability fault, logged, not fixed here.

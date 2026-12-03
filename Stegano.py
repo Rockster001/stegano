@@ -42,6 +42,7 @@ from stegano_config import (
 from stegano_core import AES_GCM_MAGIC, _encrypt_bytes_aes, _decrypt_bytes_aes, _encrypt_bytes, encode_image, encode_dual_image, decode_image, decode_dual_image, _embed_bits_and_save, _extract_raw_lsb_bytes, detect_message_format, _extract_dual_layers, _try_decrypt_payload, extract_dual_layer2_blob, encode_dual_image_from_blobs, estimate_encrypted_payload_len, clear_lsb_image
 from PIL import Image, ExifTags
 from PyQt5.QtGui import QColor, QPalette, QFontMetrics, QKeySequence
+from PyQt5.QtGui import QFont, QPixmap, QCursor, QDesktopServices, QIcon
 os.environ["QT_LOGGING_RULES"] = ".warning=false;qt.qpa.=false;libpng.*=false"
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, QLabel, QPushButton,
@@ -49,16 +50,21 @@ from PyQt5.QtWidgets import (
     QScrollArea, QSlider, QSizePolicy, QToolBar, QProgressBar, QMenu, QAction, QListWidget, QShortcut, QDialog
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QThread, QTimer, QSettings, QUrl, QEvent, QPoint, QMargins
-from PyQt5.QtGui import QFont, QPixmap, QCursor, QDesktopServices, QIcon
 from PyQt5.QtMultimedia import QSoundEffect, QMediaPlayer, QMediaContent
 from app_paths import (
     resource_path,
     images_dir,
+    output_dir,
     local_app_data_dir,
     ensure_starter_images,
     write_crash_log,
 )
 from audio_manager import AudioManager
+from settings_dialog import (
+    AUDIO_SETTING_KEYS,
+    DEFAULT_AUDIO_SETTINGS,
+    SettingsDialog,
+)
 from scratchpad import ScratchpadStorageError, ScratchpadStore, ScratchpadWindow
 from password_utils import (
     estimate_password_strength,
@@ -200,6 +206,8 @@ class SteganographyApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = QSettings("Steganosaurus", "SteganoApp")
+        self._audio_defaults = self._read_audio_defaults()
+        self._settings_dialog = None
         self._scratchpad_window = None
         self._scratchpad_text = ""
         self._scratchpad_storage_warning = None
@@ -229,6 +237,7 @@ class SteganographyApp(QMainWindow):
         self.magic_header = STEALTH_HEADER
         self.delimiter = DELIMITER
         self.current_image_path = ""
+        self.current_image_has_alpha = False
         self.available_capacity_bits = 0
         self.worker_running = False
         self.original_message = ""
@@ -258,6 +267,10 @@ class SteganographyApp(QMainWindow):
             'carry_composition': True
         }
         self.audio = AudioManager()
+        self.audio.music_enabled = self._audio_defaults["music_enabled"]
+        self.audio.sfx_enabled = self._audio_defaults["sfx_enabled"]
+        self.audio.set_music_volume(self._audio_defaults["music_volume"])
+        self._startup_music_started = False
         self.ui_state = {
             'tooltip_map': {},
             'help_tooltip': QLabel(),
@@ -304,8 +317,11 @@ class SteganographyApp(QMainWindow):
         self.capacity_progress_bar.setTextVisible(False)
         self.capacity_progress_bar.setStyleSheet("QProgressBar { border: none; background-color: rgba(100, 100, 100, 0.3); border-radius: 4px; } QProgressBar::chunk { background-color: #4CAF50; border-radius: 4px; }")
         self.capacity_percent_label = QLabel("0%", styleSheet="color:#ccc; min-width:32px;")
-        self._previous_music_volume = 60
-        self._is_muted = False
+        self._previous_music_volume = self._audio_defaults["music_volume"]
+        self._is_muted = (
+            not self._audio_defaults["music_enabled"]
+            or self._audio_defaults["music_volume"] == 0
+        )
         self._carry_composition = True
         self.setAcceptDrops(True)
         self._init_ui()
@@ -317,16 +333,103 @@ class SteganographyApp(QMainWindow):
         QTimer.singleShot(500, self._update_watermark)
         self._restore_window_state()
 
+    def _read_audio_defaults(self):
+        values = {}
+        for name, default in DEFAULT_AUDIO_SETTINGS.items():
+            key = AUDIO_SETTING_KEYS[name]
+            if name == "music_volume":
+                value = self.settings.value(key, default)
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "Invalid saved music volume; using default %d",
+                        default,
+                    )
+                    value = default
+                values[name] = max(0, min(100, value))
+            else:
+                values[name] = self.settings.value(
+                    key,
+                    default,
+                    type=bool,
+                )
+        return values
+
+    def _store_audio_default(self, name, value):
+        self._audio_defaults[name] = value
+        self.settings.setValue(AUDIO_SETTING_KEYS[name], value)
+
+    def _apply_audio_defaults(self, values):
+        self._audio_defaults = dict(values)
+        self._preview_audio_defaults(values)
+
+    def _preview_audio_defaults(self, values):
+        self._previous_music_volume = values["music_volume"]
+        self._is_muted = (
+            not values["music_enabled"] or values["music_volume"] == 0
+        )
+        self.mus_vol.blockSignals(True)
+        self.mus_vol.setValue(
+            0 if self._is_muted else values["music_volume"]
+        )
+        self.mus_vol.blockSignals(False)
+        self.mus_vol_label.setText(f"{self.mus_vol.value()}%")
+        self.music_mute_btn.setText(
+            "🔇 Music" if self._is_muted else "🎵 Music"
+        )
+        self.audio.set_music_volume(values["music_volume"])
+        self.audio.set_music_enabled(values["music_enabled"])
+        self.audio.sfx_enabled = values["sfx_enabled"]
+        self.sfx_btn.setText(
+            "🔊 SFX" if values["sfx_enabled"] else "🔇 SFX"
+        )
+
+    def _open_settings(self):
+        if self._settings_dialog and self._settings_dialog.isVisible():
+            self._settings_dialog.raise_()
+            self._settings_dialog.activateWindow()
+            return
+
+        saved_values = dict(self._audio_defaults)
+        dialog = SettingsDialog(
+            self.settings,
+            saved_values,
+            self,
+            self._preview_audio_defaults,
+        )
+        self._settings_dialog = dialog
+        dialog.finished.connect(
+            lambda result, settings_dialog=dialog, original=saved_values:
+                self._finish_settings_dialog(
+                    settings_dialog,
+                    original,
+                    result,
+                )
+        )
+        dialog.show()
+
+    def _finish_settings_dialog(self, dialog, saved_values, result):
+        if self._settings_dialog is not dialog:
+            return
+        self._settings_dialog = None
+        if result == QDialog.Accepted:
+            self._apply_audio_defaults(dialog.values())
+        else:
+            self._apply_audio_defaults(saved_values)
+        dialog.deleteLater()
+
     def _has_unsaved_changes(self):
         if not hasattr(self, 'save_btn') or not self.save_btn.isVisible():
             return False
-        current_layer1 = (self.text_area.toPlainText() if self._editing_layer == 1 else self._message1_buffer).strip()
-        current_layer2 = (self.text_area.toPlainText() if self._editing_layer == 2 else self._message2_buffer).strip()
-        if not current_layer1 and not current_layer2:
+        current_layer1 = self.text_area.toPlainText() if self._editing_layer == 1 else self._message1_buffer
+        current_layer2 = self.text_area.toPlainText() if self._editing_layer == 2 else self._message2_buffer
+        if not current_layer1.strip() and not current_layer2.strip():
             return False
-        if current_layer2 and current_layer2 != self._decoded_layer2_message.strip():
-            return True
-        return bool(current_layer1) and current_layer1 != self._decoded_layer1_message.strip()
+        return (
+            current_layer1 != self._decoded_layer1_message
+            or current_layer2 != self._decoded_layer2_message
+        )
 
     def _has_live_composition(self):
         if self._editing_layer not in (1, 2):
@@ -652,6 +755,12 @@ class SteganographyApp(QMainWindow):
         super().showEvent(event)
         QTimer.singleShot(200, self._update_watermark)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._startup_music_started:
+            self._startup_music_started = True
+            QTimer.singleShot(0, lambda: self.audio.set_music("idle"))
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and hasattr(self, 'title_bar') and event.y() <= self.title_bar.height():
             self.dragging = True
@@ -914,7 +1023,9 @@ class SteganographyApp(QMainWindow):
         title_label = QLabel(f"Stegano {VERSION}", objectName="TitleText")
         tl.addWidget(title_label)
         tl.addStretch()
-        self.music_mute_btn = QPushButton("🎵 Music")
+        self.music_mute_btn = QPushButton(
+            "🔇 Music" if self._is_muted else "🎵 Music"
+        )
         self.music_mute_btn.setFixedHeight(34)
         self.music_mute_btn.setStyleSheet("QPushButton { background-color: #4A85B8; color: white; border: 1px solid #366B93; border-radius: 4px; font-size: 13px; font-weight: bold; padding: 0 12px; } QPushButton:hover { background-color: #5A9AC8; } QPushButton:pressed { background-color: #3A6B98; }")
         self.music_mute_btn.clicked.connect(self._toggle_mute)
@@ -923,14 +1034,21 @@ class SteganographyApp(QMainWindow):
         self.mus_vol = QSlider(Qt.Horizontal)
         self.mus_vol.setFixedWidth(100)
         self.mus_vol.setRange(0, 100)
-        self.mus_vol.setValue(60)
+        self.mus_vol.setValue(
+            0 if self._is_muted else self._audio_defaults["music_volume"]
+        )
         self.mus_vol.valueChanged.connect(self._on_slider_changed)
         tl.addWidget(self.mus_vol)
         self._register_tooltip(self.mus_vol, "Drag to adjust music volume")
-        self.mus_vol_label = QLabel("60%", styleSheet="color:#ccc; min-width:35px; margin-left:5px;")
+        self.mus_vol_label = QLabel(
+            f"{self.mus_vol.value()}%",
+            styleSheet="color:#ccc; min-width:35px; margin-left:5px;",
+        )
         tl.addWidget(self.mus_vol_label)
         self._register_tooltip(self.mus_vol_label, "Current music volume level")
-        self.sfx_btn = QPushButton("🔊 SFX")
+        self.sfx_btn = QPushButton(
+            "🔊 SFX" if self.audio.sfx_enabled else "🔇 SFX"
+        )
         self.sfx_btn.setFixedHeight(34)
         self.sfx_btn.setStyleSheet("QPushButton { background-color: #4A85B8; color: white; border: 1px solid #366B93; border-radius: 4px; font-size: 13px; font-weight: bold; padding: 0 12px; } QPushButton:hover { background-color: #5A9AC8; } QPushButton:pressed { background-color: #3A6B98; }")
         self.sfx_btn.clicked.connect(self._toggle_sfx)
@@ -950,6 +1068,13 @@ class SteganographyApp(QMainWindow):
         self.shortcuts_btn.clicked.connect(self._show_keyboard_shortcuts)
         tl.addWidget(self.shortcuts_btn)
         self._register_tooltip(self.shortcuts_btn, "Show keyboard shortcuts help")
+        self.settings_btn = QPushButton("⚙")
+        self.settings_btn.setObjectName("HelpBtn")
+        self.settings_btn.setFixedWidth(28)
+        self.settings_btn.setFixedHeight(28)
+        self.settings_btn.clicked.connect(self._open_settings)
+        tl.addWidget(self.settings_btn)
+        self._register_tooltip(self.settings_btn, "Open Settings")
         self.scratchpad_btn = QPushButton("✎")
         self.scratchpad_btn.setObjectName("HelpBtn")
         self.scratchpad_btn.setFixedWidth(28)
@@ -1213,11 +1338,16 @@ class SteganographyApp(QMainWindow):
             if not self._is_muted:
                 self._is_muted = True
                 self.music_mute_btn.setText("🔇 Music")
+                self.audio.set_music_enabled(False)
+                self._store_audio_default("music_enabled", False)
         else:
             if self._is_muted:
                 self._is_muted = False
                 self.music_mute_btn.setText("🎵 Music")
+                self.audio.set_music_enabled(True)
+                self._store_audio_default("music_enabled", True)
             self._previous_music_volume = value
+            self._store_audio_default("music_volume", value)
 
     def _toggle_mute(self):
         self.audio.play_sfx('click')
@@ -1228,23 +1358,30 @@ class SteganographyApp(QMainWindow):
             self.mus_vol.setValue(restore_vol)
             self.mus_vol.blockSignals(False)
             self.audio.set_music_volume(restore_vol)
+            self.audio.set_music_enabled(True)
             self.mus_vol_label.setText(f"{restore_vol}%")
             self.music_mute_btn.setText("🎵 Music")
+            self._store_audio_default("music_enabled", True)
+            self._store_audio_default("music_volume", restore_vol)
         else:
             self._is_muted = True
-            self._previous_music_volume = self.mus_vol.value()
+            if self.mus_vol.value() > 0:
+                self._previous_music_volume = self.mus_vol.value()
             self.mus_vol.blockSignals(True)
             self.mus_vol.setValue(0)
             self.mus_vol.blockSignals(False)
             self.audio.set_music_volume(0)
+            self.audio.set_music_enabled(False)
             self.mus_vol_label.setText("0%")
             self.music_mute_btn.setText("🔇 Music")
+            self._store_audio_default("music_enabled", False)
 
     def _toggle_sfx(self):
         self.audio.play_sfx('click')
         is_enabled = self.audio.toggle_sfx()
         if is_enabled: self.sfx_btn.setText("🔊 SFX")
         else: self.sfx_btn.setText("🔇 SFX")
+        self._store_audio_default("sfx_enabled", is_enabled)
 
     def _update_clock(self):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
@@ -1317,9 +1454,33 @@ class SteganographyApp(QMainWindow):
         self._concealed_layers.clear()
         self._layer2_decode_passwords = None
         self._edit_authorized_layers.clear()
+        self._edit_password_snapshot = None
         self._currently_shown_layer = 0
         self._clear_pass_field_highlight()
         self._update_password_strength_for_active_field()
+
+    def _restore_layer1_or_neutral(self):
+        if (
+            self._decoded_layer1_message
+            and 1 not in self._concealed_layers
+            and self._layer_password_is_current(1)
+        ):
+            self._currently_shown_layer = 1
+            self.original_message = self._decoded_layer1_message
+            self.text_area.setHtml(
+                convert_links_to_html(self._decoded_layer1_message)
+            )
+            self.watermark.setText("DECODED")
+            self.edit_btn.show()
+            self.copy_btn.show()
+        else:
+            self._currently_shown_layer = 0
+            self.original_message = ""
+            self.text_area.clear()
+            self.watermark.setText("")
+            self.edit_btn.hide()
+            self.copy_btn.hide()
+        self._update_watermark()
 
     def _switch_to_layer(self, target):
         if self._editing_layer == target and not self.text_area.isReadOnly():
@@ -1349,11 +1510,7 @@ class SteganographyApp(QMainWindow):
                     self.edit_btn.hide()
                     self.copy_btn.hide()
                 else:
-                    self.original_message = self._decoded_layer1_message
-                    self.watermark.setText("PASSWORD REQUIRED")
-                    self._update_watermark()
-                    self.edit_btn.hide()
-                    self.copy_btn.hide()
+                    self._restore_layer1_or_neutral()
             else:
                 if shown:
                     self.original_message = shown
@@ -1434,35 +1591,9 @@ class SteganographyApp(QMainWindow):
         ):
             self._concealed_layers.add(2)
             if self._currently_shown_layer == 2:
-                if (
-                    self._decoded_layer1_message
-                    and 1 not in self._concealed_layers
-                    and self._layer_password_is_current(1)
-                ):
-                    self._currently_shown_layer = 1
-                    self.original_message = (
-                        self._decoded_layer1_message
-                        if 1 not in self._concealed_layers
-                        and self._layer_password_is_current(1)
-                        else ""
-                    )
-                    self.text_area.setHtml(
-                        convert_links_to_html(self._decoded_layer1_message)
-                    )
-                    self.watermark.setText("DECODED")
-                    self._update_watermark()
-                    self.edit_btn.show()
-                    self.copy_btn.show()
-                else:
-                    self._currently_shown_layer = 0
-                    self.original_message = ""
-                    self.text_area.clear()
-                    self.watermark.setText("PASSWORD REQUIRED")
-                    self._update_watermark()
-                    self.edit_btn.hide()
-                    self.copy_btn.hide()
+                self._restore_layer1_or_neutral()
             self._status(
-                "Message 2 hidden. Choose Edit to change its password.",
+                "Message hidden. Re-enter the correct password to reveal it again.",
                 "warning",
             )
 
@@ -1656,6 +1787,11 @@ class SteganographyApp(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _enter_edit_mode(self, click_pos=None):
+        if self.text_area.isReadOnly():
+            self._edit_password_snapshot = (
+                self.pwd_input.text(),
+                self.pwd_input2.text(),
+            )
         self._edit_authorized_layers = {
             layer
             for layer in (1, 2)
@@ -1724,6 +1860,11 @@ class SteganographyApp(QMainWindow):
 
     def _cancel_edit(self):
         self.audio.play_sfx('click')
+        password_snapshot = getattr(self, "_edit_password_snapshot", None)
+        if password_snapshot is not None:
+            self.pwd_input.setText(password_snapshot[0])
+            self.pwd_input2.setText(password_snapshot[1])
+        self._edit_password_snapshot = None
         self.text_area.setReadOnly(True)
         self._handle_password_changed(self._currently_shown_layer)
         self._edit_authorized_layers.clear()
@@ -1796,20 +1937,31 @@ class SteganographyApp(QMainWindow):
             self.active_viewer = ZoomImageViewer(self.current_image_path, self)
             self.active_viewer.show()
 
+    def _last_directory(self, setting_name, fallback):
+        directory = self.settings.value(setting_name, "")
+        if not directory:
+            legacy_directory = self.settings.value("lastDir", "")
+            if legacy_directory and os.path.isdir(legacy_directory):
+                directory = legacy_directory
+                self.settings.setValue(setting_name, directory)
+        return directory if directory and os.path.isdir(directory) else fallback
+
     def _select_image(self):
         if self.worker_running: return
         self.audio.play_sfx('click')
-        p, _ = QFileDialog.getOpenFileName(self, "Select Image", self.settings.value("lastDir", images_dir()), "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp)")
+        initial_dir = self._last_directory("loadLastDir", images_dir())
+        p, _ = QFileDialog.getOpenFileName(self, "Select Image", initial_dir, "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp)")
         if not p: return
-        self.settings.setValue("lastDir", os.path.dirname(p))
+        self.settings.setValue("loadLastDir", os.path.dirname(p))
         self._load_image(p)
 
     def _replace_image(self):
         if self.worker_running: return
         self.audio.play_sfx('click')
-        p, _ = QFileDialog.getOpenFileName(self, "Replace Image", self.settings.value("lastDir", images_dir()), "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp)")
+        initial_dir = self._last_directory("loadLastDir", images_dir())
+        p, _ = QFileDialog.getOpenFileName(self, "Replace Image", initial_dir, "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp)")
         if not p: return
-        self.settings.setValue("lastDir", os.path.dirname(p))
+        self.settings.setValue("loadLastDir", os.path.dirname(p))
         self._load_image(p, carry_composition=True)
 
     def _load_image(self, p, carry_composition=False):
@@ -1854,29 +2006,63 @@ class SteganographyApp(QMainWindow):
     def _on_image_loaded(self, result):
         p = self._pending_load_path
         self._set_worker(False)
-        self._decoded_layer1_is_encrypted = False
-        self._decoded_layer2_is_encrypted = False
-        self._decoded_layer1_password = None
-        self._concealed_layers.clear()
-        self._layer2_decode_passwords = None
-        self._edit_authorized_layers.clear()
         try:
             self.current_image_path = p
             self.available_capacity_bits = result['capacity_bits']
             self._loaded_image_has_message = result['has_message']
             self._loaded_image_format = result.get('format', 'none')
+            self.current_image_has_alpha = result.get('has_alpha', False)
         except Exception as e:
             self._status(f"Error processing image: {str(e)}", "error")
             return
         self._cleanup_clean_cover_tempdirs()
+        self._edit_password_snapshot = None
         
-        # Preserve composition if live and carry_composition is True
-        if self._has_live_composition() and self._carry_composition:
+        carrying_composition = (
+            self._has_live_composition() and self._carry_composition
+        )
+        if carrying_composition:
             self._status("Image loaded — your unsaved message has been carried over to this image.", "info")
+            self._loaded_image_format = "none"
+            self._loaded_image_has_message = False
+            self._loaded_image_is_encrypted = False
+            self._decoded_layer1_message = ""
+            self._decoded_layer2_message = ""
+            self._decoded_layer2_blob = None
+            self._decoded_layer1_is_encrypted = False
+            self._decoded_layer2_is_encrypted = False
+            self._decoded_layer1_password = None
+            self._concealed_layers.clear()
+            self._layer2_decode_passwords = None
+            self._edit_authorized_layers.clear()
+            self._currently_shown_layer = 0
         else:
             self.pwd_input.clear()
             self.pwd_input2.clear()
             self._reset_dual_compose_state()
+            self._loaded_image_is_encrypted = result['is_encrypted']
+            self._decoded_layer1_message = result.get(
+                'layer1_message',
+                result.get('message', ""),
+            )
+            self._decoded_layer2_message = result.get('layer2_message', "")
+            self._decoded_layer1_is_encrypted = result.get(
+                'layer1_is_encrypted',
+                False,
+            )
+            self._decoded_layer2_is_encrypted = result.get(
+                'layer2_is_encrypted',
+                False,
+            )
+            self._decoded_layer1_password = None
+            self._layer2_decode_passwords = None
+            self._decoded_layer2_blob = result.get('layer2_blob')
+            self._message1_buffer = self._decoded_layer1_message
+            self._message2_buffer = self._decoded_layer2_message
+            loaded_layer = result.get('layer', 0)
+            self._currently_shown_layer = loaded_layer
+            self._editing_layer = loaded_layer if loaded_layer in (1, 2) else 1
+            self._layer2_active = loaded_layer == 2
         
         with _SuppressStderr():
             thumb_pixmap = QPixmap(p)
@@ -1887,7 +2073,7 @@ class SteganographyApp(QMainWindow):
         self.meta_display.setHtml(self._extract_metadata(p))
         
         # Only process embedded message if no live composition or not carrying composition
-        if not self._has_live_composition() or not self._carry_composition:
+        if not carrying_composition:
             has_message = result['has_message']
             is_encrypted = result['is_encrypted']
             if has_message:
@@ -2035,13 +2221,19 @@ class SteganographyApp(QMainWindow):
             self._message1_buffer = self.text_area.toPlainText()
         else:
             self._message2_buffer = self.text_area.toPlainText()
-        m1 = self._message1_buffer.strip()
-        if not m1: return self._status("Empty", "error")
+        m1 = self._message1_buffer
+        if not m1.strip(): return self._status("Empty", "error")
         pass1 = self.pwd_input.text()
         pass2 = self.pwd_input2.text()
-        m2 = self._message2_buffer.strip()
-        layer2_rides = (self._loaded_image_format == "dual" and getattr(self, "_decoded_layer2_blob", None)
-                        and m2 == (getattr(self, "_decoded_layer2_message", "") or "").strip())
+        m2 = self._message2_buffer
+        if not m2.strip():
+            m2 = ""
+        layer2_rides = (
+            self._loaded_image_format == "dual"
+            and getattr(self, "_decoded_layer2_blob", None)
+            and m2 == (getattr(self, "_decoded_layer2_message", "") or "")
+            and getattr(self, "_edit_password_snapshot", None) == (pass1, pass2)
+        )
         if m2 and not pass2 and not layer2_rides:
             if pass1:
                 self._status("Pass 2 empty - message 2 will be protected by Pass 1.", "info")
@@ -2049,10 +2241,6 @@ class SteganographyApp(QMainWindow):
             else:
                 self._status("No passwords - message 2 will be stored unencrypted.", "info")
         is_dual = (self._loaded_image_format == "dual") or bool(pass2) or bool(m2)
-        if pass1:
-            self._save_password_to_list(pass1)
-        if is_dual:
-            self._save_password_to_list(pass2)
         msg1_bytes_len = len(m1.encode('utf-8'))
         payload1_len = self._estimate_encrypted_len(msg1_bytes_len) if pass1 else msg1_bytes_len
         if is_dual:
@@ -2082,11 +2270,26 @@ class SteganographyApp(QMainWindow):
             save_directory = os.path.dirname(self._cleared_source_path)
             initial_path = save_directory
         else:
-            save_directory = self.settings.value("lastDir", "") or os.path.dirname(source_path)
+            save_directory = self._last_directory("saveLastDir", output_dir())
             base = os.path.splitext(os.path.basename(source_path))[0]
             default_name = f"{base}_steganosed"
             initial_path = os.path.join(save_directory, default_name)
-        filters = "All Lossless Formats (*.png *.bmp *.tiff *.tif *.webp);;PNG Files (*.png);;BMP Files (*.bmp);;TIFF Files (*.tiff *.tif);;WebP Files (*.webp)"
+        try:
+            os.makedirs(save_directory, exist_ok=True)
+        except OSError as exc:
+            self._status(f"Could not prepare Save folder: {exc}", "error")
+            return
+        if getattr(self, "current_image_has_alpha", False):
+            filters = (
+                "All Lossless Formats (*.png *.tiff *.tif);;"
+                "PNG Files (*.png);;TIFF Files (*.tiff *.tif)"
+            )
+        else:
+            filters = (
+                "All Lossless Formats (*.png *.tiff *.tif *.webp);;"
+                "PNG Files (*.png);;TIFF Files (*.tiff *.tif);;"
+                "WebP Files (*.webp);;BMP Files (*.bmp)"
+            )
         s, selected_filter = QFileDialog.getSaveFileName(self, "Save Image", initial_path, filters)
         if not s: return
         ext = os.path.splitext(s)[1].lower()
@@ -2100,13 +2303,27 @@ class SteganographyApp(QMainWindow):
             elif "WebP" in selected_filter: out_fmt, ext = "WebP", ".webp"
             else: out_fmt, ext = "PNG", ".png"
             s += ext
-        if self._cleared_source_path and _paths_are_same_file(s, self._cleared_source_path):
+        if _paths_are_same_file(s, source_path):
             QMessageBox.warning(
-                self, "Choose a New File",
-                "Clear for Reuse protects the original image. Choose a different output filename."
+                self,
+                "Choose a New File",
+                "Saving over the selected source image is not allowed. "
+                "Choose a different output filename.",
             )
             return
-        self.settings.setValue("lastDir", os.path.dirname(s))
+        if getattr(self, "current_image_has_alpha", False) and out_fmt in (
+            "BMP",
+            "WEBP",
+        ):
+            unsupported_format = "BMP" if out_fmt == "BMP" else "WebP"
+            QMessageBox.warning(
+                self,
+                "Choose a Supported Format",
+                f"{unsupported_format} output is not safe for images with "
+                "transparency. Choose PNG or TIFF instead.",
+            )
+            return
+        self.settings.setValue("saveLastDir", os.path.dirname(s))
         self._set_worker(True)
         self.audio.play_sfx('action')
         cover_path = self._clean_cover_path or self.current_image_path
@@ -2116,43 +2333,117 @@ class SteganographyApp(QMainWindow):
             self.encoderWorker = EncodeWorker(encode_dual_image, (cover_path, m1, m2, s, DUAL_HEADER, self.delimiter, out_fmt, pass1, pass2))
         else:
             self.encoderWorker = EncodeWorker(encode_image, (cover_path, m1, s, self.magic_header, self.delimiter, out_fmt, pass1))
-        self.encoderWorker.encoding_finished.connect(lambda: self._on_encode_success(m1, m2, s))
+        self.encoderWorker.encoding_finished.connect(
+            lambda: self._on_encode_success(
+                m1,
+                m2,
+                s,
+                pass1,
+                pass2,
+                is_dual,
+                bool(layer2_rides),
+            )
+        )
         self.encoderWorker.error.connect(self._on_encode_error)
         self.encoderWorker.start()
 
-    def _on_encode_success(self, msg, msg2, path):
+    def _on_encode_success(
+        self,
+        msg,
+        msg2,
+        path,
+        pass1,
+        pass2,
+        is_dual=False,
+        layer2_rides=False,
+    ):
         self._decoded_layer1_message = msg
         self._message1_buffer = msg
-        self._message2_buffer = msg2 or (getattr(self, "_decoded_layer2_message", "") or "")
+        if is_dual and layer2_rides:
+            self._message2_buffer = getattr(
+                self,
+                "_decoded_layer2_message",
+                "",
+            ) or ""
+        else:
+            self._message2_buffer = msg2 or ""
         self._decoded_layer1_is_encrypted = bool(self.pwd_input.text())
         self._decoded_layer1_password = (
             self.pwd_input.text() if self._decoded_layer1_is_encrypted else None
         )
         self._loaded_image_is_encrypted = self._decoded_layer1_is_encrypted
-        if (msg2 or "").strip():
-            self._loaded_image_format = "dual"
-            self._decoded_layer2_message = msg2
-            self._decoded_layer2_is_encrypted = bool(
-                self.pwd_input2.text() or self.pwd_input.text()
-            )
-            self._layer2_decode_passwords = (
-                self.pwd_input.text(),
-                self.pwd_input2.text(),
-            )
-            self._concealed_layers.discard(2)
+        self._loaded_image_has_message = True
+        self._loaded_image_format = "dual" if is_dual else "single"
+        self._concealed_layers.discard(1)
         self._concealed_layers.discard(self._currently_shown_layer)
-        self._edit_authorized_layers.clear()
-        if (msg2 or "").strip() and self._editing_layer == 2:
-            self._currently_shown_layer = 2
-            self.original_message = msg2
-            shown = msg2
+        if is_dual:
+            if not layer2_rides:
+                self._decoded_layer2_message = msg2 or ""
+                self._decoded_layer2_is_encrypted = bool(
+                    msg2 and (self.pwd_input2.text() or self.pwd_input.text())
+                )
+                self._layer2_decode_passwords = (
+                    (self.pwd_input.text(), self.pwd_input2.text())
+                    if self._decoded_layer2_is_encrypted
+                    else None
+                )
+                self._decoded_layer2_blob = None
+                self._concealed_layers.discard(2)
+            elif (
+                self._decoded_layer2_is_encrypted
+                and self._layer2_decode_passwords
+                != (self.pwd_input.text(), self.pwd_input2.text())
+            ):
+                self._concealed_layers.add(2)
+            else:
+                self._concealed_layers.discard(2)
         else:
+            self._message2_buffer = ""
+            self._decoded_layer2_message = ""
+            self._decoded_layer2_blob = None
+            self._decoded_layer2_is_encrypted = False
+            self._layer2_decode_passwords = None
+            self._concealed_layers.discard(2)
+        self._edit_authorized_layers.clear()
+        self._edit_password_snapshot = None
+        layer2_is_visible = (
+            is_dual
+            and bool(
+                (self._decoded_layer2_message or "").strip()
+            )
+            and 2 not in self._concealed_layers
+        )
+        if layer2_is_visible and self._editing_layer == 2:
+            self._currently_shown_layer = 2
+            self.original_message = self._decoded_layer2_message
+            shown = self._decoded_layer2_message
+        elif msg:
             self._currently_shown_layer = 1
             self.original_message = msg
             shown = msg
-        self.text_area.setHtml(convert_links_to_html(shown))
+        elif layer2_is_visible:
+            self._currently_shown_layer = 2
+            self.original_message = self._decoded_layer2_message
+            shown = self._decoded_layer2_message
+        else:
+            self._currently_shown_layer = 0
+            self.original_message = ""
+            shown = ""
+        if shown:
+            self.text_area.setHtml(convert_links_to_html(shown))
+        else:
+            self.text_area.clear()
         self.text_area.setReadOnly(True)
-        self.watermark.setText("DECODED")
+        self.watermark.setText(
+            "DECODED"
+            if shown
+            else (
+                "PASSWORD REQUIRED"
+                if self._decoded_layer1_is_encrypted
+                and self._decoded_layer1_message
+                else "ENCODE"
+            )
+        )
         self._update_watermark()
         self.edit_btn.show()
         self.copy_btn.show()
@@ -2160,6 +2451,9 @@ class SteganographyApp(QMainWindow):
         self.cancel_btn.hide()
         self._update_pass_field_highlight()
         self._status(f"Saved: {os.path.basename(path)}", "success")
+        self._save_password_to_list(pass1)
+        if pass2 != pass1:
+            self._save_password_to_list(pass2)
         self.audio.play_sfx('success')
         self._animate_success()
         self._set_worker(False)

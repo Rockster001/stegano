@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from click_away import ClickAwayDismissMixin
 from stegano_config import DELIMITER, STEALTH_HEADER
 from stegano_core import _decrypt_bytes_aes, _encrypt_bytes_aes, decode_image, encode_image
 
@@ -199,12 +200,11 @@ class ScratchpadStore:
             ) from exc
 
 
-class ScratchpadWindow(QDialog):
+class ScratchpadWindow(ClickAwayDismissMixin, QDialog):
     def __init__(self, store, text="", storage_error=None, parent=None):
         super().__init__(parent, Qt.Window)
         self.store = store
-        self._application = QApplication.instance()
-        self._click_away_filter_installed = False
+        self._init_click_away_dismissal()
         self.setWindowTitle("Scratchpad")
         self.setModal(False)
         self.resize(720, 480)
@@ -256,38 +256,6 @@ class ScratchpadWindow(QDialog):
             "Characters (including spaces): %d | Words: %d"
             % (character_count, word_count)
         )
-
-    def _install_click_away_filter(self):
-        if self._application and not self._click_away_filter_installed:
-            self._application.installEventFilter(self)
-            self._click_away_filter_installed = True
-
-    def _remove_click_away_filter(self):
-        if self._application and self._click_away_filter_installed:
-            self._application.removeEventFilter(self)
-            self._click_away_filter_installed = False
-
-    def showEvent(self, event):
-        self._install_click_away_filter()
-        super().showEvent(event)
-
-    def hideEvent(self, event):
-        self._remove_click_away_filter()
-        super().hideEvent(event)
-
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget):
-            widget = obj
-            while widget is not None:
-                if widget is self:
-                    break
-                widget = widget.parentWidget()
-            else:
-                self.close()
-                return True
-        elif obj is self._application and event.type() == QEvent.ApplicationDeactivate:
-            self.close()
-        return super().eventFilter(obj, event)
 
     def _set_status(self, text, error=False):
         self.status_label.setText(text or "")

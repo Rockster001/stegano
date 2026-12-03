@@ -7,6 +7,7 @@ files live in a temporary extraction folder pointed to by sys._MEIPASS).
 
 Also owns the release-checklist behaviour:
   - the default image folder:  Documents\\Stegano\\Images
+  - the default output folder: Documents\\Stegano\\Output
   - first-run seeding of that folder with the starter ("virgin") images
   - the crash log used if the packaged app fails to start
 """
@@ -77,6 +78,11 @@ def local_app_data_dir():
 def images_dir():
     """Default folder for the Select Image dialog: Documents\\Stegano\\Images."""
     return os.path.join(stegano_home(), "Images")
+
+
+def output_dir():
+    """Default folder for encoded images: Documents\\Stegano\\Output."""
+    return os.path.join(stegano_home(), "Output")
 
 
 def _starter_source_dir():

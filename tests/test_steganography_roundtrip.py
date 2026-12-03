@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import QApplication
 from stegano_config import AES_IV_SIZE, AES_KEY_SIZE, AES_SALT_SIZE, DELIMITER, DUAL_HEADER, LEGACY_DUAL_HEADER, LEGACY_HEADER, PBKDF2_ITERATIONS, STEALTH_HEADER
 from stegano_core import AES_GCM_MAGIC, _decrypt_bytes_aes, _decrypt_payload_bytes, _embed_bits_and_save, _encrypt_bytes_aes, check_image_for_message, clear_lsb_image, detect_message_format, estimate_encrypted_payload_len
 from steganography_utils import decode_dual_image, decode_image, encode_dual_image, encode_image
-from workers import DecodeWorker
+from workers import DecodeWorker, ImageLoadWorker
 
 
 def _make_image(path: Path, size=(64, 64)) -> None:
@@ -183,6 +183,197 @@ def test_clear_lsb_image_scrubs_payload_without_changing_source(
         "fresh message",
         True,
     )
+
+
+@pytest.mark.parametrize(
+    ("out_format", "suffix"),
+    [("PNG", ".png"), ("TIFF", ".tiff")],
+)
+def test_alpha_channel_survives_encoding_and_clear_for_reuse(
+    tmp_path,
+    out_format,
+    suffix,
+):
+    cover = tmp_path / "transparent.png"
+    encoded = tmp_path / f"encoded{suffix}"
+    cleared = tmp_path / "cleared.png"
+    original = Image.new("RGBA", (32, 32))
+    original.putdata(
+        [
+            (index % 256, (index * 3) % 256, (index * 7) % 256, index % 256)
+            for index in range(32 * 32)
+        ]
+    )
+    original.save(cover)
+
+    encode_image(
+        str(cover),
+        "message on a transparent image",
+        str(encoded),
+        STEALTH_HEADER,
+        DELIMITER,
+        out_format=out_format,
+    )
+    clear_lsb_image(str(cover), str(cleared))
+
+    with Image.open(cover) as source, Image.open(encoded) as result:
+        assert result.mode == "RGBA"
+        assert [p[3] for p in result.getdata()] == [
+            p[3] for p in source.getdata()
+        ]
+        assert max(
+            abs(a - b)
+            for source_pixel, result_pixel in zip(
+                source.convert("RGB").getdata(),
+                result.convert("RGB").getdata(),
+            )
+            for a, b in zip(source_pixel, result_pixel)
+        ) <= 1
+    assert decode_image(str(encoded), DELIMITER) == (
+        "message on a transparent image",
+        False,
+    )
+    with Image.open(cover) as source, Image.open(cleared) as result:
+        assert result.mode == "RGBA"
+        assert [p[3] for p in result.getdata()] == [
+            p[3] for p in source.getdata()
+        ]
+
+
+def test_bmp_output_refuses_to_drop_transparency(tmp_path):
+    cover = tmp_path / "transparent.png"
+    output = tmp_path / "encoded.bmp"
+    Image.new("RGBA", (32, 32), (20, 40, 60, 80)).save(cover)
+
+    with pytest.raises(ValueError, match="cannot preserve transparency"):
+        encode_image(
+            str(cover),
+            "message",
+            str(output),
+            STEALTH_HEADER,
+            DELIMITER,
+            out_format="BMP",
+        )
+    assert not output.exists()
+
+
+def test_webp_output_refuses_transparent_lsb_corruption(tmp_path):
+    cover = tmp_path / "transparent.png"
+    output = tmp_path / "encoded.webp"
+    Image.new("RGBA", (32, 32), (20, 40, 60, 80)).save(cover)
+
+    with pytest.raises(ValueError, match="cannot reliably preserve hidden data"):
+        encode_image(
+            str(cover),
+            "message",
+            str(output),
+            STEALTH_HEADER,
+            DELIMITER,
+            out_format="WEBP",
+        )
+    assert not output.exists()
+
+
+def test_roundtrip_preserves_message_boundary_whitespace(tmp_path):
+    cover = tmp_path / "cover.png"
+    encoded = tmp_path / "encoded.png"
+    message = " \tkeep this text \n"
+    _make_image(cover, size=(64, 64))
+
+    encode_image(
+        str(cover),
+        message,
+        str(encoded),
+        STEALTH_HEADER,
+        DELIMITER,
+    )
+
+    assert decode_image(str(encoded), DELIMITER) == (message, False)
+
+
+@pytest.mark.parametrize(
+    (
+        "pass1",
+        "pass2",
+        "expected_layer",
+        "visible_message",
+        "layer1_message",
+        "layer2_message",
+        "is_encrypted",
+    ),
+    [
+        ("", "", 2, "inner", "outer", "inner", False),
+        ("", "inner-key", 1, "outer", "outer", "", False),
+    ],
+)
+def test_image_load_worker_reports_dual_layer_state(
+    tmp_path,
+    pass1,
+    pass2,
+    expected_layer,
+    visible_message,
+    layer1_message,
+    layer2_message,
+    is_encrypted,
+):
+    app = QApplication.instance() or QApplication([])
+    cover = tmp_path / "cover.png"
+    encoded = tmp_path / "dual.png"
+    _make_image(cover, size=(128, 128))
+    encode_dual_image(
+        str(cover),
+        "outer",
+        "inner",
+        str(encoded),
+        DUAL_HEADER,
+        DELIMITER,
+        pass1=pass1,
+        pass2=pass2,
+    )
+    result = {}
+    worker = ImageLoadWorker(str(encoded), DELIMITER)
+    worker.loaded.connect(result.update)
+
+    worker.run()
+
+    assert result["format"] == "dual"
+    assert result["layer"] == expected_layer
+    assert result["message"] == visible_message
+    assert result["layer1_message"] == layer1_message
+    assert result["layer2_message"] == layer2_message
+    assert result["is_encrypted"] is is_encrypted
+    assert result["layer2_blob"]
+    app.processEvents()
+
+
+def test_image_load_worker_reports_dual_layer_without_losing_metadata(
+    tmp_path,
+):
+    app = QApplication.instance() or QApplication([])
+    cover = tmp_path / "cover.png"
+    encoded = tmp_path / "dual.png"
+    _make_image(cover, size=(128, 128))
+    encode_dual_image(
+        str(cover),
+        "outer",
+        "inner",
+        str(encoded),
+        DUAL_HEADER,
+        DELIMITER,
+    )
+    result = {}
+    worker = ImageLoadWorker(str(encoded), DELIMITER)
+    worker.loaded.connect(result.update)
+
+    worker.run()
+
+    assert result["format"] == "dual"
+    assert result["layer"] == 2
+    assert result["layer1_message"] == "outer"
+    assert result["layer2_message"] == "inner"
+    assert result["message"] == "inner"
+    assert result["layer2_blob"]
+    app.processEvents()
 
 
 def test_dual_layer_roundtrip(tmp_path):

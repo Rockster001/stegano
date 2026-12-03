@@ -22,12 +22,20 @@ already is.
   run, not a release build.
 - Password-visibility behavior is implemented: decoded messages are concealed
   when their required password no longer matches, while cached content remains
-  available for the authorized Edit workflow. The focused automated suite
-  passed (44 tests), and the main Pass 1, Pass 2, Edit, and Cancel flows were
-  manually checked.
-- The reported intermittent password-visibility issue is still unresolved
-  because its symptom and reproduction steps were not provided; see worklist
-  item 8.
+  available for the authorized Edit workflow. The main Pass 1, Pass 2, Edit,
+  and Cancel flows were manually checked during its implementation.
+- Data-loss protections are implemented and covered by regression tests:
+  untouched dual-layer data is retained through edits, source-image overwrite
+  is blocked, encode passwords are saved only after success, and meaningful
+  message whitespace is preserved.
+- The Scratchpad is implemented as a non-modal, independently saved text
+  window. Its Clear, Restore, Save, startup restore, and shutdown persistence
+  behavior are covered by the existing implementation and tests.
+- Transparent images retain their alpha channel in PNG and TIFF output.
+  BMP and WebP output are unavailable for alpha-bearing images because those
+  formats cannot safely preserve all required image data in this workflow.
+- The reported Pass 1 / Pass 2 concealment issue is resolved and covered by
+  regression tests; see worklist item 8. Reopen only for a distinct symptom.
 - EXIF remains read-only. No EXIF editor or removal feature is approved.
 
 ## Decisions to preserve
@@ -55,6 +63,10 @@ already is.
   outcomes. Clicking outside the image viewer dismisses it as though its close
   control was used; an in-app click used to dismiss it must not also activate
   the control underneath.
+- Clicking outside a secondary utility window (such as Settings, Scratchpad,
+  Image Viewer, or Saved Passwords) dismisses it without forwarding that click
+  to the control underneath. Confirmation/error prompts and file pickers remain
+  explicit. Settings includes contextual Help.
 - The same click-away rule applies to the saved-password dialog: dismissing it
   must not select or use a password, or activate an underlying control.
 - The message area makes it clear whether the user is viewing, composing, or
@@ -63,30 +75,33 @@ already is.
   conceals the decoded text but retains it internally. Changing Pass 1 restores
   the password requirement for its dependent layers; changing Pass 2 only
   conceals Message 2 after it has been revealed, returning to the prior layer
-  view without hinting at Message 2 beforehand. In Edit mode, layers
-  authenticated before editing remain visible while password fields are
-  changed; Cancel reapplies the visibility rules.
+  view; if no authenticated prior layer is available, do not display a
+  "Password Required" watermark or a layer-specific warning that could expose
+  Message 2. Change passwords only in Edit mode. The messages remain available
+  while editing; Cancel restores the original passwords and decoded view, while
+  Save applies the new passwords only after encoding succeeds.
 - Security and format limitations are explained accurately and plainly.
 - The interface remains useful without requiring frequent use or memorization
   of hidden rules.
 
 ## Owner-requested worklist
 
-These are accepted items to investigate or address; they are not yet
-implemented.
+The first item is complete. Remaining items are accepted for future
+investigation or discussion; they are not approval to implement every idea.
 
-1. Investigate startup sequencing: background music can be heard for several
-   seconds before the main window appears. Identify why this happens and agree
-   on the desired startup behavior before changing it.
-2. Revisit how Load and Save locations should be remembered. Separate
-   preferences may be appropriate, but simple per-operation "most recently
-   used folder" behavior may not be sufficient. Discuss the desired behavior
-   and first-run defaults before implementation; no location-memory behavior
-   has been approved yet.
+1. **Startup sequencing:** the owner chose to show the main window before
+   starting background music. Idle music now starts after the main window's
+   first paint. The owner confirmed the startup behavior works satisfactorily.
+2. **Load/Save locations implemented.** Load and Replace share an independent
+   remembered folder, defaulting to `Documents\\Stegano\\Images`. Save has its
+   own remembered folder, defaulting to `Documents\\Stegano\\Output`. Clear for
+   Reuse continues to start in the source image's folder. A valid legacy shared
+   folder preference seeds each new preference on first use; the preferences
+   then diverge independently.
 3. Consider replacing the current UI gadgets with custom-designed graphics.
    The scope and design are open for future discussion; do not treat this as
    approval to begin a visual redesign.
-4. **Implement the Scratchpad.** It is a non-modal floating plain-text window,
+4. **Scratchpad (implemented).** It is a non-modal floating plain-text window,
    independent of the selected image, message, or layer. Open it from a
    title-bar control or Ctrl+Shift+N. Provide Clear, Restore, and Save controls.
    Clear empties the current text but leaves the saved snapshot available to
@@ -102,10 +117,17 @@ implemented.
    protection against casual inspection, not as protection against a
    determined examiner. If the key-bearing image or its timestamp is lost,
    the prior snapshot may be unrecoverable; this limited loss is accepted.
-5. Discuss whether and how to provide a Settings function. `PHASE2_DESIGN.md`
-   already records a deferred Settings dialog with four proposed settings.
-   Revisit its priority and scope, including whether Scratchpad persistence
-   belongs there. This is a discussion item, not approval to implement it.
+5. **Settings function — initial audio scope implemented:** The Settings
+   dialog has a "Defaults" section for Music On/Off, Music Volume, and SFX
+   On/Off. Factory defaults are Music On, volume 60%, and SFX On. Edits remain
+   preview immediately while the dialog is open. Save persists the previewed
+   values; Cancel restores the values active when the dialog opened. Reset
+   offers both restoring factory settings and reverting to the values saved
+   when the dialog opened. "Recommended" is reserved for settings whose
+   recommended values differ from their defaults, so it is unnecessary for
+   these audio defaults. Further settings, including whether Scratchpad
+   persistence belongs in Settings, remain subject to prioritization; see
+   `PHASE2_DESIGN.md`.
 6. Keep local random-passphrase generation as a future option for the password
    workflow. Any generator must be independent of saved-password storage.
    Decide its format, UI, and retention behavior before implementation. The
@@ -115,11 +137,10 @@ implemented.
    currently apply to message-text editing only. Decide whether that scope is
    appropriate and make their purpose clear as part of the UI review; do not
    assume they should undo broader application actions.
-8. Investigate the intermittent password-visibility problem reported during
-   manual validation. The Pass 1, Pass 2, Edit, and Cancel checks were reported
-   as behaving as expected, but the intermittent symptom and reproduction steps
-   remain unspecified. Keep this unresolved until a reproducible case is
-   recorded; do not guess at a cause.
+8. Password concealment after clearing Pass 1 or Pass 2 is resolved. Regression
+   coverage includes the reported sequence of decoding both layers, clearing
+   Pass 2, then clearing Pass 1; both messages must be concealed. Reopen this
+   item only if a distinct visibility symptom is reproduced.
 
 ## Exploratory idea
 

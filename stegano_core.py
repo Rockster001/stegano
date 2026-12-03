@@ -180,13 +180,24 @@ def _image_rgb_data(img_path):
             "icc_profile": img.info.get("icc_profile"),
             "dpi": img.info.get("dpi"),
         }
-        arr = np.array(img.convert("RGB"))
+        has_alpha = "A" in img.getbands() or "transparency" in img.info
+        arr = np.array(img.convert("RGBA" if has_alpha else "RGB"))
     return arr, metadata
 
 
 def _save_rgb_array(arr, metadata, save_path, out_format):
     icc_data = metadata["icc_profile"]
     out_format = out_format.upper()
+    has_alpha = arr.ndim == 3 and arr.shape[2] == 4
+    if has_alpha and out_format == "BMP":
+        raise ValueError(
+            "BMP output cannot preserve transparency. Choose PNG or TIFF."
+        )
+    if has_alpha and out_format == "WEBP":
+        raise ValueError(
+            "WebP output cannot reliably preserve hidden data in images with "
+            "transparency. Choose PNG or TIFF."
+        )
     if out_format == "BMP":
         kwargs = {"format": "BMP"}
     elif out_format == "TIFF":
@@ -205,23 +216,33 @@ def _save_rgb_array(arr, metadata, save_path, out_format):
             kwargs["icc_profile"] = icc_data
         if metadata["dpi"]:
             kwargs["dpi"] = metadata["dpi"]
-    Image.fromarray(arr.astype(np.uint8, copy=False), "RGB").save(save_path, **kwargs)
+    mode = "RGBA" if has_alpha else "RGB"
+    Image.fromarray(arr.astype(np.uint8, copy=False), mode).save(
+        save_path,
+        **kwargs,
+    )
 
 
 def _embed_bits_and_save(img_path, full_data, save_path, out_format="PNG"):
     arr, metadata = _image_rgb_data(img_path)
-    flat = arr.reshape(-1)
     bits = np.unpackbits(np.frombuffer(full_data, dtype=np.uint8))
-    if bits.size > flat.size:
+    pixel_count = arr.shape[0] * arr.shape[1]
+    rgb_channel_count = pixel_count * 3
+    if bits.size > rgb_channel_count:
         raise ValueError("Message exceeds image capacity.")
-    flat[: bits.size] = (flat[: bits.size] & 0xFE) | bits
+    pixels = arr.reshape(pixel_count, arr.shape[2])
+    bit_indices = np.arange(bits.size)
+    pixel_indices = bit_indices // 3
+    channel_indices = bit_indices % 3
+    channels = pixels[pixel_indices, channel_indices]
+    pixels[pixel_indices, channel_indices] = (channels & 0xFE) | bits
     _save_rgb_array(arr, metadata, save_path, out_format)
 
 
 def clear_lsb_image(img_path, save_path):
     """Write a clean RGB working copy without retaining any existing LSB payload."""
     arr, metadata = _image_rgb_data(img_path)
-    arr &= 0xFE
+    arr[..., :3] &= 0xFE
     _save_rgb_array(arr, metadata, save_path, "PNG")
 
 

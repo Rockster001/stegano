@@ -17,10 +17,10 @@ class AudioManager:
         self.music_player = QMediaPlayer()
         self.music_enabled = True
         self.sfx_enabled = True
+        self.music_volume = 60
         self.base_dir = resource_path()
         self._ensure_audio_files()
         self._load_sounds()
-        self.set_music("idle")
         self.music_player.mediaStatusChanged.connect(self._handle_media_status)
     def _ensure_audio_files(self):
         sfx_dir = os.path.join(self.base_dir, "audio", "sfx")
@@ -81,7 +81,7 @@ class AudioManager:
             if os.path.exists(path):
                 self.music_player.stop()
                 self.music_player.setMedia(QMediaContent(QUrl.fromLocalFile(path)))
-                self.music_player.setVolume(60)
+                self.music_player.setVolume(self.music_volume)
                 self.music_player.play()
                 return
     def _handle_media_status(self, state):
@@ -89,14 +89,20 @@ class AudioManager:
             self.music_player.setPosition(0)
             self.music_player.play()
     def set_music_volume(self, vol):
-        self.music_player.setVolume(max(0, min(100, vol)))
-    def toggle_music(self):
-        self.music_enabled = not self.music_enabled
-        if not self.music_enabled:
-            self.music_player.stop()
-        else:
+        self.music_volume = max(0, min(100, vol))
+        self.music_player.setVolume(self.music_volume)
+    def set_music_enabled(self, enabled):
+        enabled = bool(enabled)
+        if self.music_enabled == enabled:
+            return enabled
+        self.music_enabled = enabled
+        if enabled:
             self.set_music("idle")
-        return self.music_enabled
+        else:
+            self.music_player.stop()
+        return enabled
+    def toggle_music(self):
+        return self.set_music_enabled(not self.music_enabled)
     def toggle_sfx(self):
         self.sfx_enabled = not self.sfx_enabled
         return self.sfx_enabled

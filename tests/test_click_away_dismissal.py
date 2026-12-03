@@ -3,11 +3,12 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
-from PyQt5.QtCore import QEventLoop, Qt, QTimer
+from PyQt5.QtCore import QEventLoop, QSettings, Qt, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QPushButton, QWidget
 
 from password_utils import SavedPasswordsDialog
+from settings_dialog import DEFAULT_AUDIO_SETTINGS, SettingsDialog
 from scratchpad import ScratchpadWindow
 from ui_components import ZoomImageViewer
 
@@ -98,4 +99,32 @@ def test_scratchpad_closes_without_consuming_text_or_outside_click():
     assert scratchpad.isVisible()
     assert scratchpad.editor.toPlainText() == "text stays in the pad"
     scratchpad.close()
+    parent.close()
+
+
+def test_settings_closes_and_consumes_click_outside(tmp_path):
+    app = _app()
+    parent = QWidget()
+    parent.resize(400, 300)
+    parent.show()
+    outside_button = QPushButton("Outside", parent)
+    outside_button.setGeometry(10, 10, 100, 30)
+    outside_button.show()
+    clicked = []
+    outside_button.clicked.connect(lambda: clicked.append(True))
+    settings = QSettings(
+        str(tmp_path / "settings.ini"),
+        QSettings.IniFormat,
+    )
+    dialog = SettingsDialog(settings, DEFAULT_AUDIO_SETTINGS, parent)
+    assert not dialog.isModal()
+    dialog.show()
+    app.processEvents()
+
+    QTest.mouseClick(outside_button, Qt.LeftButton)
+
+    assert not dialog.isVisible()
+    assert dialog.result() == QDialog.Rejected
+    assert clicked == []
+    dialog.deleteLater()
     parent.close()
